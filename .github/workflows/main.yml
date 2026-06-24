@@ -7,14 +7,14 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 env:
-  AWS_REGION: ${{ vars.AWS_REGION }}
-  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
-  ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
-  ECS_SERVICE: ${{ vars.ECS_SERVICE }}
-  CONTAINER_NAME: ${{ vars.CONTAINER_NAME }}
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+  ECS_CLUSTER: ${{ secrets.ECS_CLUSTER }}
+  ECS_SERVICE: ${{ secrets.ECS_SERVICE }}
+  CONTAINER_NAME: ${{ secrets.CONTAINER_NAME }}
+  ALB_DNS: ${{ secrets.ALB_DNS }}
 
 jobs:
   build-test-push-deploy:
@@ -46,7 +46,17 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Check AWS identity and ECS configuration
+        run: |
+          echo "AWS_REGION=$AWS_REGION"
+          echo "ECR_REPOSITORY=$ECR_REPOSITORY"
+          echo "ECS_CLUSTER=$ECS_CLUSTER"
+          echo "ECS_SERVICE=$ECS_SERVICE"
+          echo "CONTAINER_NAME=$CONTAINER_NAME"
+          aws sts get-caller-identity
+          aws ecs list-clusters --region "$AWS_REGION"
 
       - name: Login to Amazon ECR
         id: login-ecr
@@ -59,6 +69,7 @@ jobs:
           IMAGE_TAG: ${{ github.sha }}
         run: |
           IMAGE_URI=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          echo "Building image: $IMAGE_URI"
           docker build -t $IMAGE_URI .
           docker push $IMAGE_URI
           echo "image=$IMAGE_URI" >> $GITHUB_OUTPUT
@@ -68,11 +79,15 @@ jobs:
           TASK_DEF_ARN=$(aws ecs describe-services \
             --cluster "$ECS_CLUSTER" \
             --services "$ECS_SERVICE" \
+            --region "$AWS_REGION" \
             --query "services[0].taskDefinition" \
             --output text)
 
+          echo "Current task definition: $TASK_DEF_ARN"
+
           aws ecs describe-task-definition \
             --task-definition "$TASK_DEF_ARN" \
+            --region "$AWS_REGION" \
             --query taskDefinition > task-definition-full.json
 
           jq 'del(
@@ -102,7 +117,7 @@ jobs:
           wait-for-service-stability: true
 
       - name: Smoke test deployed API
-        if: ${{ vars.ALB_DNS != '' }}
+        if: ${{ env.ALB_DNS != '' }}
         run: |
           sleep 30
-          curl -f "http://${{ vars.ALB_DNS }}/health"
+          curl -f "http://$ALB_DNS/health"
